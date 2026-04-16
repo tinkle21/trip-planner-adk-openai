@@ -1,0 +1,193 @@
+# ─────────────────────────────────────────────────────────────
+# Kubernetes manifests for Trip Planner ADK
+# Apply: kubectl apply -f deploy/k8s/
+# ─────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: trip-planner
+
+---
+# ── Secrets (populate via `kubectl create secret generic` or Vault) ──
+apiVersion: v1
+kind: Secret
+metadata:
+  name: trip-planner-secrets
+  namespace: trip-planner
+type: Opaque
+stringData:
+  OPENAI_API_KEY: "CHANGE_ME"
+  # Alternative providers (optional)
+  # AZURE_API_KEY: "CHANGE_ME"
+  # AZURE_API_BASE: "CHANGE_ME"
+  # ANTHROPIC_API_KEY: "CHANGE_ME"
+  # GOOGLE_API_KEY: "CHANGE_ME"
+  AMADEUS_API_KEY: "CHANGE_ME"
+  AMADEUS_API_SECRET: "CHANGE_ME"
+  OPENWEATHER_API_KEY: "CHANGE_ME"
+
+---
+# ── ConfigMap ─────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trip-planner-config
+  namespace: trip-planner
+data:
+  APP_ENV: "production"
+  MODEL_PROVIDER: "openai"
+  ORCHESTRATOR_MODEL: "openai/gpt-4o"
+  AGENT_MODEL: "openai/gpt-4o-mini"
+  SKILL_MODEL: "openai/gpt-4o-mini"
+  SESSION_BACKEND: "redis"
+  LOG_LEVEL: "INFO"
+  ENABLE_TRACING: "true"
+
+---
+# ── Flight MCP Server ─────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-flight
+  namespace: trip-planner
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mcp-flight
+  template:
+    metadata:
+      labels:
+        app: mcp-flight
+    spec:
+      containers:
+        - name: mcp-flight
+          image: trip-planner/mcp-flight:latest
+          ports:
+            - containerPort: 3001
+          envFrom:
+            - secretRef:
+                name: trip-planner-secrets
+            - configMapRef:
+                name: trip-planner-config
+          env:
+            - name: MCP_FLIGHT_SERVER_PORT
+              value: "3001"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 30
+            periodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-flight
+  namespace: trip-planner
+spec:
+  selector:
+    app: mcp-flight
+  ports:
+    - port: 3001
+      targetPort: 3001
+
+---
+# ── Trip Planner Agent ────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trip-agent
+  namespace: trip-planner
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: trip-agent
+  template:
+    metadata:
+      labels:
+        app: trip-agent
+    spec:
+      containers:
+        - name: trip-agent
+          image: trip-planner/agent:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: trip-planner-secrets
+            - configMapRef:
+                name: trip-planner-config
+          env:
+            - name: MCP_FLIGHT_SERVER_PORT
+              value: "3001"
+            - name: MCP_HOTEL_SERVER_PORT
+              value: "3002"
+            - name: MCP_WEATHER_SERVER_PORT
+              value: "3003"
+            - name: MCP_CURRENCY_SERVER_PORT
+              value: "3004"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 45
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trip-agent
+  namespace: trip-planner
+spec:
+  type: ClusterIP
+  selector:
+    app: trip-agent
+  ports:
+    - port: 80
+      targetPort: 8080
+
+---
+# ── Horizontal Pod Autoscaler ─────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: trip-agent-hpa
+  namespace: trip-planner
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: trip-agent
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

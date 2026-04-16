@@ -1,0 +1,131 @@
+# ─────────────────────────────────────────────────────────────
+# Trip Planner ADK — Full Local Stack
+# Runs: all 4 MCP servers + agent app + Redis + observability
+#
+# Usage:
+#   docker compose -f deploy/docker/docker-compose.yml up
+# ─────────────────────────────────────────────────────────────
+
+services:
+  # ── MCP Servers ─────────────────────────────────────────────
+  mcp-flight:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.mcp
+      args:
+        MCP_SERVER: flight_server
+    container_name: trip-mcp-flight
+    ports:
+      - "3001:3001"
+    environment:
+      MCP_FLIGHT_SERVER_PORT: 3001
+      DUFFEL_ACCESS_TOKEN: ${DUFFEL_ACCESS_TOKEN}
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+  mcp-hotel:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.mcp
+      args:
+        MCP_SERVER: hotel_server
+    container_name: trip-mcp-hotel
+    ports:
+      - "3002:3002"
+    environment:
+      MCP_HOTEL_SERVER_PORT: 3002
+      HOTEL_API_KEY: ${HOTEL_API_KEY}
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+  mcp-weather:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.mcp
+      args:
+        MCP_SERVER: weather_server
+    container_name: trip-mcp-weather
+    ports:
+      - "3003:3003"
+    environment:
+      MCP_WEATHER_SERVER_PORT: 3003
+      OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY}
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+  mcp-currency:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.mcp
+      args:
+        MCP_SERVER: currency_server
+    container_name: trip-mcp-currency
+    ports:
+      - "3004:3004"
+    environment:
+      MCP_CURRENCY_SERVER_PORT: 3004
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+  # ── Agent Application ───────────────────────────────────────
+  agent:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: trip-agent
+    ports:
+      - "8080:8080"
+    environment:
+      # LLM Provider
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_API_BASE: ${OPENAI_API_BASE:-}
+      AZURE_API_KEY: ${AZURE_API_KEY:-}
+      AZURE_API_BASE: ${AZURE_API_BASE:-}
+      AZURE_API_VERSION: ${AZURE_API_VERSION:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      # Model routing
+      ORCHESTRATOR_MODEL: ${ORCHESTRATOR_MODEL:-openai/gpt-4o}
+      AGENT_MODEL: ${AGENT_MODEL:-openai/gpt-4o-mini}
+      SKILL_MODEL: ${SKILL_MODEL:-openai/gpt-4o-mini}
+      # Session
+      SESSION_BACKEND: redis
+      REDIS_URL: redis://redis:6379/0
+      # MCP
+      MCP_FLIGHT_SERVER_PORT: 3001
+      MCP_HOTEL_SERVER_PORT: 3002
+      MCP_WEATHER_SERVER_PORT: 3003
+      MCP_CURRENCY_SERVER_PORT: 3004
+    depends_on:
+      - mcp-flight
+      - mcp-hotel
+      - mcp-weather
+      - mcp-currency
+      - redis
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+  # ── Session Store ───────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: trip-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - trip-net
+    restart: unless-stopped
+
+networks:
+  trip-net:
+    driver: bridge
+
+volumes:
+  redis-data:
